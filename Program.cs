@@ -27,6 +27,11 @@ builder.Services.AddSwaggerGen(c =>
     c.SwaggerDoc("v1", new OpenApiInfo { Title = "My API", Description = "Docs for my API", Version = "v1" });
 });
 
+// Đăng ký PredictionQueueService và background service của nó
+builder.Services.AddSingleton<PredictionQueueService>();
+builder.Services.AddHostedService(provider => provider.GetRequiredService<PredictionQueueService>());
+
+
 var app = builder.Build();
 app.UseSwagger();
 
@@ -193,5 +198,37 @@ app.MapPost("/predict",
 
         return Results.Json(response);
     });
+
+
+// Endpoint API sử dụng queue
+app.MapPost("/detectAcne", async (HttpRequest request, PredictionQueueService queueService) =>
+{
+    // Kiểm tra API Key trong header
+    if (!request.Headers.TryGetValue("Authorization", out var authHeader) || authHeader != "Apikey detectAcneRandomFace2001VNZ")
+    {
+        return Results.Unauthorized();
+    }
+    // Kiểm tra và lấy file ảnh từ request
+    var imageFile = request.Form.Files.FirstOrDefault();
+    if (imageFile == null)
+    {
+        return Results.BadRequest(new { message = "Không tìm thấy file ảnh trong request." });
+    }
+
+    // Tạo đối tượng request dự đoán với một RequestId duy nhất và TaskCompletionSource để đợi kết quả
+    var predictionRequest = new PredictionRequest
+    {
+        Image = imageFile,
+        RequestId = $"{DateTime.Now:yyMMddHHmmss}-{Guid.NewGuid()}",
+        CompletionSource = new TaskCompletionSource<object>()
+    };
+
+    // Thêm request vào hàng đợi để xử lý
+    await queueService.EnqueueRequest(predictionRequest);
+
+    // Chờ kết quả trả về từ background service
+    var result = await predictionRequest.CompletionSource.Task;
+    return Results.Json(result);
+});
 
 app.Run();
