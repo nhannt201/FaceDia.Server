@@ -6,5 +6,4 @@
         public string RequestId { get; set; }
         public TaskCompletionSource<object> CompletionSource { get; set; }
     }
-
 }

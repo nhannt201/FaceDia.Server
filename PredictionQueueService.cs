@@ -1,6 +1,7 @@
 ﻿using Microsoft.Extensions.ML;
 using Microsoft.ML.Data;
 using SkiaSharp;
+using System.Diagnostics;
 using System.Threading.Channels;
 
 namespace API_DetectAnce
@@ -11,29 +12,39 @@ namespace API_DetectAnce
         private readonly Channel<PredictionRequest> _channel;
         private readonly PredictionEnginePool<DetectAnceModel.ModelInput, DetectAnceModel.ModelOutput> _detectionPool;
         private readonly PredictionEnginePool<AnceClassificationModel.ModelInput, AnceClassificationModel.ModelOutput> _classificationPool;
-        // Giới hạn số lượng request xử lý đồng thời, ví dụ 3
-        private readonly SemaphoreSlim _semaphore = new SemaphoreSlim(3);
+        private readonly SemaphoreSlim _semaphore;
         private readonly string _imagesFolder;
 
         public PredictionQueueService(
             PredictionEnginePool<DetectAnceModel.ModelInput, DetectAnceModel.ModelOutput> detectionPool,
             PredictionEnginePool<AnceClassificationModel.ModelInput, AnceClassificationModel.ModelOutput> classificationPool)
         {
-            _channel = Channel.CreateUnbounded<PredictionRequest>();
+            // Giới hạn tối đa 50 request trong hàng đợi
+            _channel = Channel.CreateBounded<PredictionRequest>(50);
             _detectionPool = detectionPool;
             _classificationPool = classificationPool;
+
+            // Giới hạn xử lý đồng thời theo số lõi CPU
+            _semaphore = new SemaphoreSlim(Environment.ProcessorCount);
+
             _imagesFolder = Path.Combine(Directory.GetCurrentDirectory(), "datasets");
             Directory.CreateDirectory(_imagesFolder);
+
+            // Chạy task kiểm tra RAM
+            Task.Run(MonitorMemoryUsage);
         }
 
-        public async Task EnqueueRequest(PredictionRequest request)
+        public async Task<bool> EnqueueRequest(PredictionRequest request)
         {
-            await _channel.Writer.WriteAsync(request);
+            if (!_channel.Writer.TryWrite(request))
+            {
+                return false; // Hàng đợi đầy, từ chối request
+            }
+            return true;
         }
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            // Liên tục đọc từ channel cho đến khi service bị hủy
             await foreach (var request in _channel.Reader.ReadAllAsync(stoppingToken))
             {
                 await _semaphore.WaitAsync(stoppingToken);
@@ -42,20 +53,18 @@ namespace API_DetectAnce
             }
         }
 
-        // Hàm xử lý dự đoán cho mỗi request
         private async Task ProcessPredictionAsync(PredictionRequest request)
         {
             try
             {
-                // Lưu file ảnh vào thư mục datasets với tên duy nhất
-                var uniqueFileName = request.RequestId;
-                var filePath = Path.Combine(_imagesFolder, uniqueFileName + ".jpg");
+                // Lưu file ảnh vào thư mục datasets
+                var filePath = Path.Combine(_imagesFolder, $"{request.RequestId}.jpg");
                 await using (var fileStream = new FileStream(filePath, FileMode.Create))
                 {
                     await request.Image.CopyToAsync(fileStream);
                 }
 
-                // Gọi model detection để lấy bounding boxes
+                // Dự đoán bounding boxes
                 var inputDetectBox = new DetectAnceModel.ModelInput
                 {
                     Image = MLImage.CreateFromFile(filePath)
@@ -66,12 +75,14 @@ namespace API_DetectAnce
                 var labelSumScores = new Dictionary<string, (float sum, int count)>();
                 var details = new List<object>();
 
-                // Duyệt qua các bounding box và gọi model classification
                 for (var i = 0; i < bboxes.Length; i += 4)
                 {
                     var (x1, y1, x2, y2) = (bboxes[i], bboxes[i + 1], bboxes[i + 2], bboxes[i + 3]);
+
+                    // Crop ảnh từ ảnh gốc
                     var croppedImageBytes = CropImageAsByteArray(filePath, x1, y1, x2, y2);
 
+                    // Nhận diện loại mụn
                     var inputDetectLabel = new AnceClassificationModel.ModelInput { ImageSource = croppedImageBytes };
                     var detectLabelData = _classificationPool.Predict(inputDetectLabel);
 
@@ -114,21 +125,24 @@ namespace API_DetectAnce
 
                 var response = new
                 {
-                    refId = uniqueFileName,
+                    refId = request.RequestId,
                     average,
                     details
                 };
 
-                // Trả kết quả về cho endpoint thông qua TaskCompletionSource
                 request.CompletionSource.SetResult(response);
             }
             catch (Exception ex)
             {
-                request.CompletionSource.SetException(ex);
+                Console.WriteLine($"[ERROR] Lỗi xử lý request {request.RequestId}: {ex.Message}");
+                request.CompletionSource.SetException(new Exception("Lỗi xử lý ảnh, vui lòng thử lại."));
+            }
+            finally
+            {
+                _semaphore.Release();
             }
         }
 
-        // Hàm crop ảnh sử dụng SkiaSharp, trả về mảng byte của ảnh đã cắt
         private byte[] CropImageAsByteArray(string originalImagePath, float x1, float y1, float x2, float y2)
         {
             using var input = File.OpenRead(originalImagePath);
@@ -148,12 +162,10 @@ namespace API_DetectAnce
             }
 
             using var ms = new MemoryStream();
-            using var wstream = new SKManagedWStream(ms);
-            croppedBitmap.Encode(wstream, SKEncodedImageFormat.Png, 100);
+            croppedBitmap.Encode(ms, SKEncodedImageFormat.Png, 100);
             return ms.ToArray();
         }
 
-        // Hàm ánh xạ nhãn sang mô tả
         private string MapLabelToDescription(string label) =>
             label switch
             {
@@ -167,6 +179,53 @@ namespace API_DetectAnce
                 "MunDinhRau_DauDinh" => "Mụn đỉnh râu/Đầu đỉnh",
                 _ => "Loại mụn khác"
             };
+
+
+        private async Task MonitorMemoryUsage()
+        {
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10));
+
+                long memoryUsed = GetCurrentProcessMemory();
+                long totalMemory = GetTotalSystemRAM();
+
+                Console.WriteLine($"[Memory Monitor] RAM: {memoryUsed} MB / {totalMemory} MB");
+
+                if (memoryUsed > 0.94 * totalMemory)
+                {
+                    Console.WriteLine("[Memory Monitor] RAM vượt giới hạn! Kích hoạt GC...");
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                }
+            }
+        }
+
+        private static long GetTotalSystemRAM()
+        {
+            string[] lines = File.ReadAllLines("/proc/meminfo");
+            long memTotalKb = 0;
+
+            foreach (var line in lines)
+            {
+                if (line.StartsWith("MemTotal"))
+                {
+                    memTotalKb = long.Parse(line.Split(':')[1].Trim().Split(' ')[0]);
+                    break;
+                }
+            }
+
+            return memTotalKb / 1024; // Đổi KB -> MB
+        }
+
+        private static long GetCurrentProcessMemory()
+        {
+            return Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024); // MB
+        }
+
+
     }
+
 
 }

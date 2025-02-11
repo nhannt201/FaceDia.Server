@@ -200,22 +200,22 @@ app.MapPost("/predict",
     });
 
 
-// Endpoint API sử dụng queue
+// Endpoint nhận request xử lý ảnh
 app.MapPost("/detectAcne", async (HttpRequest request, PredictionQueueService queueService) =>
 {
-    // Kiểm tra API Key trong header
+    // Kiểm tra API Key
     if (!request.Headers.TryGetValue("Authorization", out var authHeader) || authHeader != "Apikey detectAcneRandomFace2001VNZ")
     {
         return Results.Unauthorized();
     }
-    // Kiểm tra và lấy file ảnh từ request
+
+    // Kiểm tra file ảnh
     var imageFile = request.Form.Files.FirstOrDefault();
     if (imageFile == null)
     {
         return Results.BadRequest(new { message = "Không tìm thấy file ảnh trong request." });
     }
 
-    // Tạo đối tượng request dự đoán với một RequestId duy nhất và TaskCompletionSource để đợi kết quả
     var predictionRequest = new PredictionRequest
     {
         Image = imageFile,
@@ -223,12 +223,22 @@ app.MapPost("/detectAcne", async (HttpRequest request, PredictionQueueService qu
         CompletionSource = new TaskCompletionSource<object>()
     };
 
-    // Thêm request vào hàng đợi để xử lý
-    await queueService.EnqueueRequest(predictionRequest);
+    // Nếu server quá tải, trả về lỗi 503 ngay lập tức
+    if (!await queueService.EnqueueRequest(predictionRequest))
+    {
+        return Results.StatusCode(503); // Service Unavailable
+    }
 
-    // Chờ kết quả trả về từ background service
-    var result = await predictionRequest.CompletionSource.Task;
-    return Results.Json(result);
+    // Chờ tối đa 60s, nếu timeout thì trả về 408 (Request Timeout)
+    var timeoutTask = Task.Delay(TimeSpan.FromSeconds(60));
+    var completedTask = await Task.WhenAny(predictionRequest.CompletionSource.Task, timeoutTask);
+
+    if (completedTask == timeoutTask)
+    {
+        return Results.StatusCode(408); // Request Timeout
+    }
+
+    return Results.Json(await predictionRequest.CompletionSource.Task);
 });
 
 app.Run();
