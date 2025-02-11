@@ -11,8 +11,8 @@ namespace API_DetectAnce
         private readonly Channel<PredictionRequest> _channel;
         private readonly PredictionEnginePool<DetectAnceModel.ModelInput, DetectAnceModel.ModelOutput> _detectionPool;
         private readonly PredictionEnginePool<AnceClassificationModel.ModelInput, AnceClassificationModel.ModelOutput> _classificationPool;
-        // Giới hạn số lượng request xử lý đồng thời, ví dụ 5
-        private readonly SemaphoreSlim _semaphore = new SemaphoreSlim(10);
+        // Giới hạn số lượng request xử lý đồng thời, ví dụ 3
+        private readonly SemaphoreSlim _semaphore = new SemaphoreSlim(3);
         private readonly string _imagesFolder;
 
         public PredictionQueueService(
