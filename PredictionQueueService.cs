@@ -31,7 +31,7 @@ namespace API_DetectAnce
             Directory.CreateDirectory(_imagesFolder);
 
             // Chạy task kiểm tra RAM
-            Task.Run(MonitorMemoryUsage);
+            //Task.Run(MonitorMemoryUsage);
         }
 
         public async Task<bool> EnqueueRequest(PredictionRequest request)
@@ -48,17 +48,31 @@ namespace API_DetectAnce
             await foreach (var request in _channel.Reader.ReadAllAsync(stoppingToken))
             {
                 await _semaphore.WaitAsync(stoppingToken);
-                _ = ProcessPredictionAsync(request)
-                    .ContinueWith(t => _semaphore.Release());
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await ProcessPredictionAsync(request);
+                    }
+                    finally
+                    {
+                        // Giải phóng bộ nhớ sau khi xử lý xong mỗi request
+                        GC.Collect();
+                        GC.WaitForPendingFinalizers();
+                        GC.Collect();
+                        _semaphore.Release();
+                    }
+                });
             }
         }
 
         private async Task ProcessPredictionAsync(PredictionRequest request)
         {
+            string filePath = Path.Combine(_imagesFolder, $"{request.RequestId}.jpg");
+            float minScore = 0.05f; // 5%
             try
             {
                 // Lưu file ảnh vào thư mục datasets
-                var filePath = Path.Combine(_imagesFolder, $"{request.RequestId}.jpg");
                 await using (var fileStream = new FileStream(filePath, FileMode.Create))
                 {
                     await request.Image.CopyToAsync(fileStream);
@@ -89,6 +103,7 @@ namespace API_DetectAnce
                     var sortedScores = AnceClassificationModel
                         .GetSortedScoresWithLabels(detectLabelData)
                         .Where(p => p.Key != "N_LoChanLong")
+                        .Where(p => p.Value >= minScore)
                         .ToList();
 
                     var dataDetails = sortedScores.Select(kv => new
@@ -139,9 +154,15 @@ namespace API_DetectAnce
             }
             finally
             {
-                _semaphore.Release();
+                // Nếu không cần giữ lại file ảnh sau khi xử lý, có thể xóa để giải phóng bộ nhớ hệ thống
+                //if (File.Exists(filePath))
+                //{
+                //    try { File.Delete(filePath); }
+                //    catch { /* Bỏ qua lỗi nếu không thể xóa file */ }
+                //}
             }
         }
+
 
         private byte[] CropImageAsByteArray(string originalImagePath, float x1, float y1, float x2, float y2)
         {
@@ -181,48 +202,48 @@ namespace API_DetectAnce
             };
 
 
-        private async Task MonitorMemoryUsage()
-        {
-            while (true)
-            {
-                await Task.Delay(TimeSpan.FromSeconds(10));
+        //private async Task MonitorMemoryUsage()
+        //{
+        //    while (true)
+        //    {
+        //        await Task.Delay(TimeSpan.FromSeconds(10));
 
-                long memoryUsed = GetCurrentProcessMemory();
-                long totalMemory = GetTotalSystemRAM();
+        //        long memoryUsed = GetCurrentProcessMemory();
+        //        long totalMemory = GetTotalSystemRAM();
 
-                Console.WriteLine($"[Memory Monitor] RAM: {memoryUsed} MB / {totalMemory} MB");
+        //        Console.WriteLine($"[Memory Monitor] RAM: {memoryUsed} MB / {totalMemory} MB");
 
-                if (memoryUsed > 0.94 * totalMemory)
-                {
-                    Console.WriteLine("[Memory Monitor] RAM vượt giới hạn! Kích hoạt GC...");
-                    GC.Collect();
-                    GC.WaitForPendingFinalizers();
-                    GC.Collect();
-                }
-            }
-        }
+        //        if (memoryUsed > 0.98 * totalMemory)
+        //        {
+        //            Console.WriteLine("[Memory Monitor] RAM vượt giới hạn! Kích hoạt GC...");
+        //            GC.Collect();
+        //            GC.WaitForPendingFinalizers();
+        //            GC.Collect();
+        //        }
+        //    }
+        //}
 
-        private static long GetTotalSystemRAM()
-        {
-            string[] lines = File.ReadAllLines("/proc/meminfo");
-            long memTotalKb = 0;
+        //private static long GetTotalSystemRAM()
+        //{
+        //    string[] lines = File.ReadAllLines("/proc/meminfo");
+        //    long memTotalKb = 0;
 
-            foreach (var line in lines)
-            {
-                if (line.StartsWith("MemTotal"))
-                {
-                    memTotalKb = long.Parse(line.Split(':')[1].Trim().Split(' ')[0]);
-                    break;
-                }
-            }
+        //    foreach (var line in lines)
+        //    {
+        //        if (line.StartsWith("MemTotal"))
+        //        {
+        //            memTotalKb = long.Parse(line.Split(':')[1].Trim().Split(' ')[0]);
+        //            break;
+        //        }
+        //    }
 
-            return memTotalKb / 1024; // Đổi KB -> MB
-        }
+        //    return memTotalKb / 1024; // Đổi KB -> MB
+        //}
 
-        private static long GetCurrentProcessMemory()
-        {
-            return Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024); // MB
-        }
+        //private static long GetCurrentProcessMemory()
+        //{
+        //    return Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024); // MB
+        //}
 
 
     }
