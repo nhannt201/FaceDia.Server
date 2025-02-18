@@ -29,19 +29,20 @@ namespace API_DetectAnce
 
             _imagesFolder = Path.Combine(Directory.GetCurrentDirectory(), "datasets");
             Directory.CreateDirectory(_imagesFolder);
-
-            // Chạy task kiểm tra RAM
-            //Task.Run(MonitorMemoryUsage);
         }
 
         public async Task<bool> EnqueueRequest(PredictionRequest request)
         {
-            if (!_channel.Writer.TryWrite(request))
+            return await Task.Run(() =>
             {
-                return false; // Hàng đợi đầy, từ chối request
-            }
-            return true;
+                if (!_channel.Writer.TryWrite(request))
+                {
+                    return false; // Hàng đợi đầy, từ chối request
+                }
+                return true;
+            });
         }
+
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
@@ -200,51 +201,6 @@ namespace API_DetectAnce
                 "MunDinhRau_DauDinh" => "Mụn đỉnh râu/Đầu đỉnh",
                 _ => "Loại mụn khác"
             };
-
-
-        //private async Task MonitorMemoryUsage()
-        //{
-        //    while (true)
-        //    {
-        //        await Task.Delay(TimeSpan.FromSeconds(10));
-
-        //        long memoryUsed = GetCurrentProcessMemory();
-        //        long totalMemory = GetTotalSystemRAM();
-
-        //        Console.WriteLine($"[Memory Monitor] RAM: {memoryUsed} MB / {totalMemory} MB");
-
-        //        if (memoryUsed > 0.98 * totalMemory)
-        //        {
-        //            Console.WriteLine("[Memory Monitor] RAM vượt giới hạn! Kích hoạt GC...");
-        //            GC.Collect();
-        //            GC.WaitForPendingFinalizers();
-        //            GC.Collect();
-        //        }
-        //    }
-        //}
-
-        //private static long GetTotalSystemRAM()
-        //{
-        //    string[] lines = File.ReadAllLines("/proc/meminfo");
-        //    long memTotalKb = 0;
-
-        //    foreach (var line in lines)
-        //    {
-        //        if (line.StartsWith("MemTotal"))
-        //        {
-        //            memTotalKb = long.Parse(line.Split(':')[1].Trim().Split(' ')[0]);
-        //            break;
-        //        }
-        //    }
-
-        //    return memTotalKb / 1024; // Đổi KB -> MB
-        //}
-
-        //private static long GetCurrentProcessMemory()
-        //{
-        //    return Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024); // MB
-        //}
-
 
     }
 
