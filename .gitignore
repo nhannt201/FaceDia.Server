@@ -367,3 +367,4 @@ FodyWeavers.xsd
 /DetectAnceModel.mlnet_21h
 /DetectAnceModel_best.mlnet
 /DetectAnceModel_giapnhat.mlnet
+/DetectAnceModel_50epoch_50k.mlnet
