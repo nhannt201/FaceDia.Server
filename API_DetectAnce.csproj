@@ -29,4 +29,9 @@
 	<ItemGroup>
 	  <Folder Include="datasets\" />
 	</ItemGroup>
+  <ItemGroup>
+    <None Include="sample.jpg">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
 </Project>
