@@ -84,4 +84,16 @@ app.MapPost("/detectAcne", async (HttpRequest request, PredictionQueueService qu
     return Results.Json(await predictionRequest.CompletionSource.Task);
 });
 
+// Endpoint để ping đánh thức server và reload lại model nếu cần
+app.MapPost("/wakeUp", async (HttpRequest request, PredictionQueueService queueService) =>
+{
+    // Kiểm tra API Key
+    if (!request.Headers.TryGetValue("Authorization", out var authHeader) || authHeader != "Apikey detectAcneRandomFace2001VNZ")
+    {
+        return Results.Unauthorized();
+    }
+    await queueService.WakeUpAsync();
+    return Results.Ok(new { message = "Wake up thành công!" });
+});
+
 app.Run();

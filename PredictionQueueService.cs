@@ -202,6 +202,35 @@ namespace API_DetectAnce
                 _ => "Loại mụn khác"
             };
 
+        // Hàm wake up: gọi predict với ảnh giả để load model vào bộ nhớ
+        public async Task WakeUpAsync()
+        {
+            // Ảnh trắng cho detection (800x600)
+            var whiteBitmap = new SKBitmap(800, 600);
+            using (var canvas = new SKCanvas(whiteBitmap))
+            {
+                canvas.Clear(SKColors.White);
+            }
+            using var ms = new MemoryStream();
+            whiteBitmap.Encode(ms, SKEncodedImageFormat.Png, 100);
+            ms.Seek(0, SeekOrigin.Begin);
+            var mlImage = MLImage.CreateFromStream(ms);
+
+            var inputDetect = new DetectAnceModel.ModelInput { Image = mlImage };
+            try { _detectionPool.Predict(inputDetect); } catch { /* ignore */ }
+
+            // Ảnh trắng cho classification (byte[])
+            var whiteBitmap2 = new SKBitmap(224, 224); // Kích thước phổ biến cho model ảnh
+            using (var canvas2 = new SKCanvas(whiteBitmap2))
+            {
+                canvas2.Clear(SKColors.White);
+            }
+            using var ms2 = new MemoryStream();
+            whiteBitmap2.Encode(ms2, SKEncodedImageFormat.Png, 100);
+            var inputClassify = new AnceClassificationModel.ModelInput { ImageSource = ms2.ToArray() };
+            try { _classificationPool.Predict(inputClassify); } catch { /* ignore */ }
+        }
+
     }
 
 
